@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Fuel Receipt Capture</title>
+<style>
+  body {
+    font-family: -apple-system, system-ui, sans-serif;
+    background: #f4f6f8;
+    margin: 0;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  h1 { font-size: 20px; color: #222; margin-bottom: 6px; }
+  p.sub { color: #666; font-size: 14px; margin-top: 0; margin-bottom: 20px; text-align: center; }
+  .card {
+    background: white;
+    border-radius: 14px;
+    padding: 20px;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.08);
+    width: 100%;
+    max-width: 420px;
+    text-align: center;
+  }
+  label.capture-btn {
+    display: inline-block;
+    background: #2563eb;
+    color: white;
+    font-size: 17px;
+    font-weight: 600;
+    padding: 16px 28px;
+    border-radius: 12px;
+    cursor: pointer;
+  }
+  input[type="file"] { display: none; }
+  #preview {
+    max-width: 100%;
+    border-radius: 10px;
+    margin-top: 16px;
+    display: none;
+  }
+  #status {
+    margin-top: 16px;
+    font-size: 14px;
+    color: #444;
+    min-height: 20px;
+  }
+  .spinner {
+    margin: 12px auto;
+    width: 28px;
+    height: 28px;
+    border: 3px solid #ddd;
+    border-top-color: #2563eb;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+    display: none;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #result {
+    margin-top: 16px;
+    text-align: left;
+    font-size: 14px;
+    background: #f0fdf4;
+    border: 1px solid #bbf7d0;
+    border-radius: 10px;
+    padding: 12px;
+    display: none;
+  }
+  #result.error {
+    background: #fef2f2;
+    border-color: #fecaca;
+  }
+  #result div { margin-bottom: 4px; }
+  .retake {
+    margin-top: 14px;
+    background: none;
+    border: 1px solid #ccc;
+    color: #333;
+    padding: 10px 18px;
+    border-radius: 10px;
+    font-size: 14px;
+    display: none;
+  }
+  #detailsEdit {
+    margin-top: 12px;
+    padding: 14px;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-radius: 10px;
+    text-align: left;
+    display: none;
+  }
+  #detailsEdit .field {
+    margin-bottom: 10px;
+  }
+  #detailsEdit label {
+    font-size: 13px;
+    color: #444;
+    display: block;
+    margin-bottom: 4px;
+  }
+  #detailsEdit input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px;
+    border: 1px solid #ccc;
+    border-radius: 8px;
+    font-size: 16px;
+  }
+  #saveDetailsBtn {
+    width: 100%;
+    background: #2563eb;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    padding: 12px 16px;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  #saveDetailsBtn:disabled {
+    background: #93b4ec;
+  }
+  #detailsStatus {
+    font-size: 12px;
+    margin-top: 8px;
+    color: #555;
+  }
+  #result.duplicate {
+    background: #fef3c7;
+    border-color: #fcd34d;
+  }
+</style>
+</head>
+<body>
+
+<h1>⛽ Fuel Receipt Capture</h1>
+<p class="sub">Take a photo of your receipt — it'll be read and logged automatically.</p>
+
+<div class="card">
+  <label class="capture-btn" for="fileInput">📷 Take Photo</label>
+  <input type="file" id="fileInput" accept="image/*" capture="environment">
+
+  <img id="preview" alt="Receipt preview">
+  <div class="spinner" id="spinner"></div>
+  <div id="status"></div>
+  <div id="result"></div>
+
+  <div id="detailsEdit">
+    <div class="field">
+      <label>Total Price ($)</label>
+      <input type="text" inputmode="decimal" id="totalInput" placeholder="e.g. 50.05">
+    </div>
+    <div class="field">
+      <label>GST Amount ($)</label>
+      <input type="text" inputmode="decimal" id="gstInput" placeholder="e.g. 4.55">
+    </div>
+    <button id="saveDetailsBtn" onclick="saveDetails()">Save</button>
+    <div id="detailsStatus"></div>
+  </div>
+
+  <button class="retake" id="retakeBtn" onclick="resetForm()">Take Another</button>
+</div>
+
+<script>
+// >>> IMPORTANT: paste your Apps Script Web App URL below (ends in /exec) <<<
+const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwM1vWHGpdE2_sl65aO8YPhQiKtekGqk-3-nm2q5uMfPAaKKNoPjZyMQMFs0gEmVTWp/exec';
+
+const fileInput = document.getElementById('fileInput');
+const preview = document.getElementById('preview');
+const spinner = document.getElementById('spinner');
+const statusEl = document.getElementById('status');
+const resultEl = document.getElementById('result');
+const retakeBtn = document.getElementById('retakeBtn');
+const detailsEdit = document.getElementById('detailsEdit');
+const gstInput = document.getElementById('gstInput');
+const totalInput = document.getElementById('totalInput');
+const saveDetailsBtn = document.getElementById('saveDetailsBtn');
+const detailsStatus = document.getElementById('detailsStatus');
+let currentRowNumber = null;
+
+fileInput.addEventListener('change', function (e) {
+  const file = e.target.files[0];
+  if (!file) return;
+
+  resultEl.style.display = 'none';
+  resultEl.classList.remove('error');
+  resultEl.classList.remove('duplicate');
+  retakeBtn.style.display = 'none';
+  detailsEdit.style.display = 'none';
+  gstInput.value = '';
+  totalInput.value = '';
+  detailsStatus.textContent = '';
+  currentRowNumber = null;
+
+  const reader = new FileReader();
+  reader.onload = function () {
+    preview.src = reader.result;
+    preview.style.display = 'block';
+
+    const base64 = reader.result.split(',')[1];
+    sendToServer(base64, file.type || 'image/jpeg');
+  };
+  reader.readAsDataURL(file);
+});
+
+function sendToServer(base64Image, mimeType) {
+  statusEl.textContent = 'Reading receipt…';
+  spinner.style.display = 'block';
+
+  const payload = JSON.stringify({ image: base64Image, mimeType: mimeType });
+
+  // Sent as text/plain to avoid a CORS preflight request, which
+  // Apps Script web apps do not handle. The server still parses
+  // the body as JSON.
+  fetch(WEB_APP_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: payload
+  })
+    .then(function (res) { return res.json(); })
+    .then(function (data) {
+      spinner.style.display = 'none';
+      if (data.success) {
+        statusEl.textContent = 'Saved ✅';
+        currentRowNumber = data.rowNumber;
+        showResult(data.fields, data.fileUrl);
+
+        totalInput.value = (data.fields.totalPrice && data.fields.totalPrice !== 'UNKNOWN') ? data.fields.totalPrice : '';
+        gstInput.value = (data.fields.gstAmount && data.fields.gstAmount !== 'UNKNOWN') ? data.fields.gstAmount : '';
+        detailsStatus.textContent = '';
+        detailsEdit.style.display = 'block';
+      } else if (data.duplicate) {
+        statusEl.textContent = 'Duplicate detected';
+        resultEl.classList.add('duplicate');
+        resultEl.innerHTML = '<div><b>Not saved:</b> ' + data.error + '</div>';
+        resultEl.style.display = 'block';
+      } else {
+        statusEl.textContent = 'Something went wrong.';
+        showError(data.error);
+      }
+      retakeBtn.style.display = 'inline-block';
+    })
+    .catch(function (err) {
+      spinner.style.display = 'none';
+      statusEl.textContent = 'Could not reach the server.';
+      showError(err.toString());
+      retakeBtn.style.display = 'inline-block';
+    });
+}
+
+function showResult(fields, fileUrl) {
+  resultEl.classList.remove('error');
+  resultEl.innerHTML =
+    '<div><b>Date:</b> ' + fields.date + '</div>' +
+    '<div><b>Time:</b> ' + fields.time + '</div>' +
+    '<div><b>Fuel Type:</b> ' + fields.fuelType + '</div>' +
+    '<div><b>Total Price:</b> $' + fields.totalPrice + '</div>' +
+    '<div><b>GST Amount:</b> $' + fields.gstAmount + '</div>' +
+    '<div><a href="' + fileUrl + '" target="_blank">View saved photo</a></div>';
+  resultEl.style.display = 'block';
+}
+
+function showError(message) {
+  resultEl.classList.add('error');
+  resultEl.innerHTML = '<div><b>Error:</b> ' + message + '</div>';
+  resultEl.style.display = 'block';
+}
+
+function saveDetails() {
+  const totalValue = totalInput.value.trim();
+  const gstValue = gstInput.value.trim();
+
+  if (!totalValue) {
+    detailsStatus.textContent = 'Total Price is required.';
+    return;
+  }
+  if (!currentRowNumber) {
+    detailsStatus.textContent = 'Could not find which row to update — please retake the photo.';
+    return;
+  }
+
+  saveDetailsBtn.disabled = true;
+  detailsStatus.textContent = 'Saving…';
+
+  fetch(WEB_APP_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'updateFields',
+      rowNumber: currentRowNumber,
+      totalPrice: totalValue,
+      gstAmount: gstValue
+    })
+  })
+    .then(function (res) { return res.json(); })
+    .then(function (data) {
+      saveDetailsBtn.disabled = false;
+      if (data.success) {
+        detailsStatus.textContent = 'Saved ✅';
+      } else {
+        detailsStatus.textContent = 'Error: ' + data.error;
+      }
+    })
+    .catch(function (err) {
+      saveDetailsBtn.disabled = false;
+      detailsStatus.textContent = 'Could not reach the server: ' + err.toString();
+    });
+}
+
+function resetForm() {
+  preview.style.display = 'none';
+  preview.src = '';
+  statusEl.textContent = '';
+  resultEl.style.display = 'none';
+  resultEl.classList.remove('duplicate');
+  retakeBtn.style.display = 'none';
+  detailsEdit.style.display = 'none';
+  gstInput.value = '';
+  totalInput.value = '';
+  detailsStatus.textContent = '';
+  currentRowNumber = null;
+  fileInput.value = '';
+}
+</script>
+
+</body>
+</html>
